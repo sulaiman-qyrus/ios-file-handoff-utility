@@ -1,0 +1,46 @@
+name: Build unsigned IPA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=build/Payload/FileHandoff.app
+          executable="$app/FileHandoff"
+          mkdir -p "$app" dist
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos swiftc -sdk "$sdk" -target arm64-apple-ios16.0 -parse-as-library -O -framework UIKit FileHandoff.swift -o "$executable"
+          cp Info.plist "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          # Strip the ad hoc signature the arm64 linker can add automatically.
+          if codesign -d "$executable" >/dev/null 2>&1; then
+            codesign --remove-signature "$executable"
+          fi
+          if codesign -d "$app" >/dev/null 2>&1 || codesign -d "$executable" >/dev/null 2>&1; then
+            echo "Expected the bundle and binary to be unsigned." >&2
+            exit 1
+          fi
+          xcrun lipo -verify_arch arm64 "$executable"
+          xcrun vtool -show-build "$executable" | grep -E 'platform[[:space:]]+IOS'
+          (cd build && ditto -c -k --keepParent Payload ../dist/FileHandoff-unsigned.ipa)
+          unzip -t dist/FileHandoff-unsigned.ipa
+          unzip -Z1 dist/FileHandoff-unsigned.ipa | grep -Fx 'Payload/FileHandoff.app/FileHandoff'
+          (cd dist && shasum -a 256 FileHandoff-unsigned.ipa > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FileHandoff-unsigned-ipa
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
